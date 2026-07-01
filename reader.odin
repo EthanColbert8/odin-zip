@@ -28,7 +28,7 @@ Reader :: struct {
   files: [dynamic]File,
   comment: string,
 
-  f: os.Handle,
+  f: ^os.File,
   r: io.Reader_At,
   size: i64,
 }
@@ -71,7 +71,7 @@ load_from_file :: proc(filename: string) -> (arch: Reader, err: Error) {
     return
   }
 
-  s := os.stream_from_handle(fh)
+  s := os.to_stream(fh)
 
   arch, err = load_from_reader_at(io.to_reader_at(s), fileSize)
   arch.f = fh
@@ -80,13 +80,12 @@ load_from_file :: proc(filename: string) -> (arch: Reader, err: Error) {
 }
 
 load_from_reader_at :: proc(rd: io.Reader_At, size: i64) -> (Reader, Error) {
-  // rd should technically be Read_Seeker, but there is no such type in the core library.
-  if rd.stream.impl_read == nil || rd.stream.impl_seek == nil {
-    return {}, .Read_Seek_Not_Implemented
+  if modes := io.query(rd); !((.Read in modes) && (.Seek in modes)) {
+  	return {}, .Read_Seek_Not_Implemented
   }
 
   sig: [2]byte
-  n, e := io.read(io.to_reader(rd.stream), sig[:])
+  n, e := io.read(io.to_reader(rd), sig[:])
   if e != nil {
     return {}, .Read_Error
   }
@@ -273,9 +272,9 @@ load_from_reader_at :: proc(rd: io.Reader_At, size: i64) -> (Reader, Error) {
 }
 
 close_archive :: proc(arch: ^Reader) {
-  if arch.f != 0 {
+  if arch.f != nil {
     os.close(arch.f)
-    arch.f = 0
+    arch.f = nil
   }
 
   delete(arch.comment)
@@ -309,13 +308,13 @@ read_all :: proc(r: ^bufio.Reader, b: []byte) -> int {
 
 @(private)
 buffered_reader_at :: proc(br: ^bufio.Reader, r: io.Reader_At, offset: u64) {
-  io.seek(io.to_seeker(r.stream), i64(offset), .Start)
+  io.seek(io.to_seeker(r), i64(offset), .Start)
 
   if len(br.buf) == 0 {
-    bufio.reader_init(br, io.to_reader(r.stream), 64 * 1024)
+    bufio.reader_init(br, io.to_reader(r), 64 * 1024)
   }
   else {
-    bufio.reader_reset(br, io.to_reader(r.stream))
+    bufio.reader_reset(br, io.to_reader(r))
   }
 }
 
@@ -365,7 +364,7 @@ InflateContext :: struct {
 }
 
 @(private)
-inflate_read :: proc(ctx: ^InflateContext, p: []byte) -> (n: int, err: io.Error) {
+inflate_read :: proc(ctx: ^InflateContext, p: []byte) -> (n: i64, err: io.Error) {
   zs := &ctx.zStream
 
   if ctx.avail == 0 {
@@ -385,7 +384,7 @@ inflate_read :: proc(ctx: ^InflateContext, p: []byte) -> (n: int, err: io.Error)
 
     nr := int(zs.avail_in)
     if zs.avail_in == 0 {
-      nr, err = io.read(io.to_reader(ctx.r.stream), ctx.buf[:min(ctx.avail, u64(len(ctx.buf)))])
+      nr, err = io.read(io.to_reader(ctx.r^), ctx.buf[:min(ctx.avail, u64(len(ctx.buf)))])
       if err != nil {
         break
       }
@@ -409,7 +408,7 @@ inflate_read :: proc(ctx: ^InflateContext, p: []byte) -> (n: int, err: io.Error)
     }
   }
 
-  n = int(outOffs)
+  n = i64(outOffs)
 
   return
 }
@@ -429,30 +428,34 @@ make_inflate_reader :: proc(f: ^File) -> (r: io.Reader) {
     delete(ctx.buf)
   }
 
-  r.stream_data = ctx
-  r.stream_vtable = &_inflate_stream_vtable
+  r.data = ctx
+  r.procedure = _inflate_stream_proc
   return
 }
 
 @(private)
-_inflate_stream_vtable := io.Stream_VTable{
-  impl_read = proc(s: io.Stream, p: []byte) -> (n: int, err: io.Error) {
-    return inflate_read((^InflateContext)(s.stream_data), p)
-  },
+_inflate_stream_proc :: proc(stream_data: rawptr, mode: io.Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From) -> (n: i64, err: io.Error) {
+	// allow querying which modes are available (only Read)
+	if mode == .Query {
+		return transmute(i64)io.Stream_Mode_Set{.Read}, .None
+	}
+	if mode != .Read { return 0, .Unsupported }
+
+	return inflate_read((^InflateContext)(stream_data), p)
 }
 
 open_file_reader :: proc(f: ^File) -> (io.Reader, Error) {
-  io.seek(io.to_seeker(f._rd.stream), i64(f._dataOffset), .Start)
+  io.seek(io.to_seeker(f._rd), i64(f._dataOffset), .Start)
   head: [size_of(LocalFileHeader)]byte
 
-  r := io.to_reader(f._rd.stream)
+  r := io.to_reader(f._rd)
   io.read(r, head[:])
   h := transmute(^LocalFileHeader)&head[0]
 
   extraLength      := i64(h.extraLength)
   nameLength       := i64(h.fileNameLength)
   uncompressedSize := i64(f.uncompressedSize)
-  io.seek(io.to_seeker(f._rd.stream), extraLength + nameLength, .Current)
+  io.seek(io.to_seeker(f._rd), extraLength + nameLength, .Current)
 
   switch f.compressionMethod {
     case 0: // STORE

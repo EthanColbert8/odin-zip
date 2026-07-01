@@ -258,12 +258,12 @@ create_file_extra :: proc(writer: ^Writer, info: FileInfo) -> (w: io.Writer, err
 
   close_file_writer(writer._curr)
 
-  vt: ^io.Stream_VTable
+  vt: io.Stream_Proc
   switch info.method {
     case 0: // STORE
-      vt = &_file_writer_store_stream_vtable
+      vt = _file_writer_store_stream_proc
     case 8: // DEFLATE
-      vt = &_file_writer_deflate_stream_vtable
+      vt = _file_writer_deflate_stream_proc
     case:
       err = .Unsupported_Compression_Method
       return
@@ -296,8 +296,8 @@ create_file_extra :: proc(writer: ^Writer, info: FileInfo) -> (w: io.Writer, err
 
   writer._curr = ctx
 
-  w.stream_data = ctx
-  w.stream_vtable = vt
+  w.data = ctx
+  w.procedure = vt
 
   ctx.w = w
 
@@ -384,7 +384,7 @@ close_file_writer :: proc(ctx: ^FileWriterContext) -> (err: Error) {
     }
   }
 
-  io.close(io.to_closer(ctx.w.stream))
+  io.close(io.to_closer(ctx.w))
 
   append(&ctx.zWriter._files, ctx.zWriter._curr.data)
 
@@ -426,7 +426,7 @@ close_file_writer :: proc(ctx: ^FileWriterContext) -> (err: Error) {
 }
 
 @(private)
-write_deflate :: proc(ctx: ^FileWriterContext, p: []byte) -> (n: int, err: io.Error) {
+write_deflate :: proc(ctx: ^FileWriterContext, p: []byte) -> (n: i64, err: io.Error) {
   if len(p) == 0 {
     return
   }
@@ -481,13 +481,13 @@ write_deflate :: proc(ctx: ^FileWriterContext, p: []byte) -> (n: int, err: io.Er
     }
   }
 
-  n = int(currIn)
+  n = i64(currIn)
 
   return
 }
 
 @(private)
-write_store :: proc(ctx: ^FileWriterContext, p: []byte) -> (n: int, err: io.Error) {
+write_store :: proc(ctx: ^FileWriterContext, p: []byte) -> (n: i64, err: io.Error) {
   if len(p) == 0 {
     return
   }
@@ -501,10 +501,13 @@ write_store :: proc(ctx: ^FileWriterContext, p: []byte) -> (n: int, err: io.Erro
 
   ctx.crc32 = hash.crc32(p, ctx.crc32)
 
-  n, err = bufio.writer_write(ctx.bw, p[:])
-  ctx.compressedSize   += uint(n)
-  ctx.uncompressedSize += uint(n)
-  ctx.zWriter.written  += uint(n)
+  written: int
+  written, err = bufio.writer_write(ctx.bw, p[:])
+  n = i64(written)
+
+  ctx.compressedSize   += uint(written)
+  ctx.uncompressedSize += uint(written)
+  ctx.zWriter.written  += uint(written)
   if err != nil {
     return
   }
@@ -542,18 +545,20 @@ close_store :: proc(ctx: ^FileWriterContext) -> io.Error {
 }
 
 @(private)
-_file_writer_deflate_stream_vtable := io.Stream_VTable{
-  impl_write = proc(s: io.Stream, p: []byte) -> (n: int, err: io.Error) {
-    return write_deflate((^FileWriterContext)(s.stream_data), p)
-  },
-  impl_close = proc(s: io.Stream) -> io.Error {
-    return close_deflate((^FileWriterContext)(s.stream_data))
-  },
+_file_writer_deflate_stream_proc :: proc(stream_data: rawptr, mode: io.Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From) -> (n: i64, err: io.Error) {
+	#partial switch mode {
+      case .Query: return transmute(i64)io.Stream_Mode_Set{.Write, .Close}, .None
+	  case .Write: return write_deflate((^FileWriterContext)(stream_data), p)
+	  case .Close: return 0, close_deflate((^FileWriterContext)(stream_data))
+	}
+	return 0, .Unsupported
 }
 
 @(private)
-_file_writer_store_stream_vtable := io.Stream_VTable{
-  impl_write = proc(s: io.Stream, p: []byte) -> (n: int, err: io.Error) {
-    return write_store((^FileWriterContext)(s.stream_data), p)
-  },
+_file_writer_store_stream_proc :: proc(stream_data: rawptr, mode: io.Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From) -> (n: i64, err: io.Error) {
+	#partial switch mode {
+	  case .Query: return transmute(i64)io.Stream_Mode_Set{.Write}, .None
+	  case .Write: return write_store((^FileWriterContext)(stream_data), p)
+	}
+	return 0, .Unsupported
 }

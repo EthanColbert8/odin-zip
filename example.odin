@@ -2,7 +2,7 @@ package zip
 
 import "core:fmt"
 import "core:io"
-import "core:os/os2"
+import "core:os"
 import zip "."
 
 main :: proc() {
@@ -39,8 +39,8 @@ main :: proc() {
 
   fmt.println("Zip writing test:")
   {
-    f, _ := os2.open("out.zip", {.Trunc, .Create, .Write})
-    w := os2.to_writer(f)
+    f, _ := os.open("out.zip", {.Trunc, .Create, .Write})
+    w := os.to_writer(f)
 
     aw := zip.new_writer(w)
     defer zip.writer_close(aw)
