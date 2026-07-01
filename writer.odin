@@ -89,8 +89,8 @@ writer_close :: proc(writer: ^Writer) -> (err: Error) {
 
     header: CentralDirectoryFileHeader
     header.signature = 0x02014b50
-    header.versionMadeBy = 100 // Just gonna set it some arbitrary value not used by any popular zip writers
-    header.versionNeeded = 100
+    header.versionMadeBy = 45 // setting it to version 4.5 - hope this works ok
+    header.versionNeeded = 45
     header.flags = 1<<3 // This inidicates that data descriptor is present
     header.compressionMethod = f.method
     header.lastModifiedTime = f.time
@@ -315,7 +315,7 @@ write_header :: proc(ctx: ^FileWriterContext, method: u16) -> (err: io.Error) {
   writer := ctx.zWriter
   header: LocalFileHeader
   header.signature = 0x04034b50
-  header.versionNeeded = 100
+  header.versionNeeded = 45
   header.flags = 1<<3
   header.compressionMethod = method
   header.fileNameLength = u16(len(ctx.name))
